@@ -149,6 +149,10 @@ def _spec_du_job(job: dict) -> AgentSpec:
         # des chaînes non vides seulement, dans l'ordre reçu.
         providers=tuple(str(x).strip() for x in (p.get("providers") or [])
                         if isinstance(x, str) and x.strip()),
+        # La région où OpenRouter route le travail (oto-backend, 30/11/2026). Une valeur
+        # hors `eu`/`us` n'est pas réparée ici : `complete` la refuse en la nommant.
+        openrouter_region=(str(p["openrouter_region"]).strip() or None)
+        if p.get("openrouter_region") else None,
         label=f"job:{job.get('id')}")
 
 
@@ -233,6 +237,21 @@ def _sonde_du_forfait() -> bool:
     return (os.environ.get(_ENV_SONDE) or "").strip() == "1"
 
 
+#: La ROUTE DE RÉGION d'OpenRouter (09/12/2026) : le worker appelle
+#: `https://<région>.openrouter.ai/api/v1` quand le travail nomme `openrouter_region`
+#: (`agent_llm_openai.base_du_tour`), et le promet au claim (`routes_by_region`) : le
+#: backend ne sert un travail routé `eu`/`us` qu'à un worker qui le promet. ⚠️ Exige un
+#: backend qui déclare le champ : posé face à un backend plus ancien, CHAQUE réservation
+#: partirait en `400 : unknown_fields`.
+_ENV_ROUTE_REGION = "OTO_RUNNER_ROUTE_PAR_REGION"
+
+
+def _route_par_region(depot: str) -> bool:
+    """Seul un worker qui réserve `openrouter` sait appeler une route de région."""
+    return (depot == "openrouter"
+            and (os.environ.get(_ENV_ROUTE_REGION) or "").strip() == "1")
+
+
 def _rapporter(quoi: str, tour: int, envoyer) -> None:
     """Un rapport au budget du serveur (`reserve`, `meter`) : rejoué sur une panne de
     transport (le serveur ignore un tour déjà réservé ou réglé) ; un REFUS nommé (4xx :
@@ -278,6 +297,9 @@ def _mesureur(file, job: dict):
         if usage.get("host"):
             # L'hôte qui a servi le tour (OpenRouter) : le journal dit où il est parti.
             charge["usage_host"] = usage["host"]
+        if (job.get("payload") or {}).get("openrouter_region") in ("eu", "us"):
+            # La région où OpenRouter a routé le tour : le journal au coût la porte.
+            charge["usage_region"] = job["payload"]["openrouter_region"]
         if usage.get("cost_usd") is not None:
             # Le coût que le fournisseur a rendu (OpenRouter) : le backend le journalise
             # tel quel pour un modèle facturé au coût, et refuse le tour sans lui.
@@ -1063,6 +1085,7 @@ def main() -> None:
     mesure = _mesure_par_appel() and not getattr(provider, "ONE_SHOT", False)
     # ⚠️ Seul un provider qui sait sonder le forfait (l'abonnement) le promet au claim.
     sonde = _sonde_du_forfait() and getattr(provider, "VERIFIE_LE_FORFAIT", False)
+    par_region = _route_par_region(depot)
     orgs = _orgs_servies()   # lu au boot : une valeur illisible échoue ICI
     # Le moteur déclaré au claim : la ferme seule en déclare un (`agent_ferme.ENGINE`).
     engine = getattr(provider, "ENGINE", "")
@@ -1102,7 +1125,8 @@ def main() -> None:
                                     **({"org_ids": orgs} if orgs else {}),
                                     **({"engine": engine} if engine else {}),
                                     **({"meters_usage": True} if mesure else {}),
-                                    **({"forfait_sonde": True} if sonde else {}))
+                                    **({"forfait_sonde": True} if sonde else {}),
+                                    **({"routes_by_region": True} if par_region else {}))
             except BackendError as e:
                 logger.warning("claim : %s", e)
                 job = None
