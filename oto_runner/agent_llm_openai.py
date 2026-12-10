@@ -268,9 +268,50 @@ def reglages() -> dict:
 _DEPOTS_PAR_HOTE = {"api.mistral.ai": "mistral", "openrouter.ai": "openrouter"}
 
 
+#: Le dépôt d'un hôte que la table ne connaît pas — un serveur que l'opérateur fait
+#: tourner lui-même (llama.cpp, vLLM : famille `self_hosted` du catalogue). Sans lui, un
+#: tel worker ne nomme AUCUN dépôt et ne réserve que les travaux sans famille.
+_ENV_DEPOT = "OTO_RUNNER_OPENAI_DEPOT"
+
+#: Les SEULES familles que `OTO_RUNNER_OPENAI_DEPOT` peut nommer sur un hôte inconnu :
+#: celles d'un serveur auto-hébergé, qui n'ont AUCUN dépôt de clé côté backend. Liste
+#: blanche, jamais liste noire : tout autre nom est soit le dépôt de clé d'un fournisseur
+#: (`anthropic`, `mistral`, `openrouter`, et ceux qu'on ajoutera — le backend remettrait
+#: avec chaque travail la clé de l'org à un serveur qui n'est pas ce fournisseur), soit
+#: une famille qu'un tel serveur ne sait pas servir (`claude_subscription`), soit une
+#: faute de frappe (`self-hosted`) qui donnerait un worker ne servant rien sans le dire.
+DEPOTS_SANS_CLE = frozenset({"self_hosted"})
+
+
 def depot() -> str:
+    """Le dépôt de clé — donc la famille — que ce worker sert.
+
+    ⚠️ `OTO_RUNNER_OPENAI_DEPOT` ne RENOMME jamais un hôte connu ; sur un autre hôte, il
+    ne nomme qu'une famille de `DEPOTS_SANS_CLE`, et il exige une base explicite
+    (`OTO_RUNNER_OPENAI_BASE`) : sans elle, les tours partiraient chez `DEFAULT_BASE`, un
+    fournisseur payant, non mesurés. Un refus lève `LlmUnavailable` ; le worker le lit
+    au démarrage et s'arrête avec la phrase (`worker._depot_au_demarrage`)."""
     from urllib.parse import urlparse
-    return _DEPOTS_PAR_HOTE.get(urlparse(base_url()).netloc, "")
+    connu = _DEPOTS_PAR_HOTE.get(urlparse(base_url()).netloc, "")
+    nomme = (os.environ.get(_ENV_DEPOT) or "").strip()
+    if not nomme:
+        return connu
+    if not (os.environ.get(_ENV_BASE) or "").strip():
+        raise LlmUnavailable(f"{_ENV_DEPOT} = {nomme!r} sans {_ENV_BASE} : le worker "
+                             f"parlerait à {DEFAULT_BASE}, pas au serveur qu'il nomme. "
+                             f"Pose {_ENV_BASE} = l'adresse de ce serveur")
+    if connu:
+        if nomme != connu:
+            raise LlmUnavailable(f"{_ENV_DEPOT} = {nomme!r} : l'hôte {base_url()} est le "
+                                 f"dépôt `{connu}`, il ne se renomme pas")
+        return connu
+    if nomme not in DEPOTS_SANS_CLE:
+        raise LlmUnavailable(f"{_ENV_DEPOT} = {nomme!r} : sur {base_url()}, seules "
+                             f"{', '.join(sorted(DEPOTS_SANS_CLE))} se nomment (un serveur "
+                             "auto-hébergé, sans dépôt de clé). Tout autre nom est le dépôt "
+                             "d'un fournisseur, dont la clé partirait vers ce serveur, ou "
+                             "une famille qu'il ne sert pas")
+    return nomme
 
 
 # Les dépôts dont le contrat DOCUMENTÉ définit un `cached_tokens` absent comme zéro.

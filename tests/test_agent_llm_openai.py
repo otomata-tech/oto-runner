@@ -384,3 +384,65 @@ def test_le_reglage_est_DIT_au_journal_a_cote_de_max_tool_output(monkeypatch):
     assert sequentiel["parallel_tool_calls"] is False
     assert sequentiel["max_tool_output"] == agent_runtime.max_tool_output()
     assert systeme("1")["parallel_tool_calls"] is True
+
+
+# --- OTO_RUNNER_OPENAI_DEPOT : le dépôt d'un serveur auto-hébergé -------------------------
+
+def test_depot_hote_inconnu_sans_variable_reste_vide(monkeypatch):
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "http://127.0.0.1:18088/v1")
+    monkeypatch.delenv("OTO_RUNNER_OPENAI_DEPOT", raising=False)
+    assert P.depot() == ""
+
+
+def test_depot_hote_inconnu_nomme_par_la_variable(monkeypatch):
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "http://127.0.0.1:18088/v1")
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_DEPOT", "self_hosted")
+    assert P.depot() == "self_hosted"
+
+
+def test_depot_hote_connu_ne_se_renomme_pas(monkeypatch):
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_DEPOT", "self_hosted")
+    with pytest.raises(LlmUnavailable):
+        P.depot()
+
+
+def test_depot_hote_connu_meme_nom_accepte(monkeypatch):
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_DEPOT", "openrouter")
+    assert P.depot() == "openrouter"
+
+
+@pytest.mark.parametrize("nom", [
+    "mistral", "openrouter",
+    # Le troisième dépôt de clé du backend, absent de `_DEPOTS_PAR_HOTE` : une liste
+    # noire tirée de cette table le laissait passer, et la clé Anthropic de l'org
+    # partait en `Authorization: Bearer` vers le serveur auto-hébergé.
+    "anthropic",
+    # Une famille d'abonnement : le worker réserverait des travaux qu'il ne sait pas servir.
+    "claude_subscription",
+    # Un nom inconnu, ou une faute de frappe : un worker qui ne servirait rien sans le dire.
+    "self-hosted", "gpu_maison",
+])
+def test_seule_une_famille_sans_depot_de_cle_se_nomme_sur_un_autre_hote(monkeypatch, nom):
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", "http://127.0.0.1:18088/v1")
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_DEPOT", nom)
+    with pytest.raises(LlmUnavailable, match="self_hosted"):
+        P.depot()
+
+
+def test_la_liste_blanche_est_self_hosted():
+    assert P.DEPOTS_SANS_CLE == frozenset({"self_hosted"})
+
+
+@pytest.mark.parametrize("base", [None, "", "  "])
+def test_depot_nomme_exige_une_base_explicite(monkeypatch, base):
+    """Sans base, le worker parlerait à `DEFAULT_BASE`, un fournisseur payant : les tours
+    y partiraient non mesurés, affichés comme servis par le serveur de l'instance."""
+    if base is None:
+        monkeypatch.delenv("OTO_RUNNER_OPENAI_BASE", raising=False)
+    else:
+        monkeypatch.setenv("OTO_RUNNER_OPENAI_BASE", base)
+    monkeypatch.setenv("OTO_RUNNER_OPENAI_DEPOT", "self_hosted")
+    with pytest.raises(LlmUnavailable, match="OTO_RUNNER_OPENAI_BASE"):
+        P.depot()
