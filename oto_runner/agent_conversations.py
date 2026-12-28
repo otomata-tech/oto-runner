@@ -67,7 +67,7 @@ fait reste donc dans le fil, sous la seule forme qui passe.
 
 ## La version RÉSOLUE du modèle
 
-Le modèle est nommé par un ALIAS (`mistral-large-latest`) : le fournisseur le
+Un travail ou un worker peut nommer un ALIAS (`mistral-large-latest`) : le fournisseur le
 fait pointer ailleurs quand il le décide, sans préavis. Une anomalie de
 campagne ne se date alors PAS — on ignore quel modèle a réellement tourné, et
 sur quels jobs. `modele_resolu()` interroge `/v1/models` et rend la version
@@ -93,6 +93,7 @@ from .agent_runtime import AgentResult, AgentStep
 from .comptage import Compteur
 from .deadline import DeadlineExceeded, post_with_deadline  # noqa: F401 — DeadlineExceeded
 # fait partie du contrat d'erreur de run_once (remonte au job, jamais rejouée ici).
+from .llm_types import LlmUnavailable, modele_nomme
 
 logger = logging.getLogger("oto_runner")
 
@@ -102,7 +103,6 @@ _ENV_KEY = "OTO_RUNNER_OPENAI_API_KEY"   # même clé que le mode openai (La Pla
 _ENV_BASE = "OTO_RUNNER_OPENAI_BASE"
 _ENV_RELANCES = "OTO_RUNNER_RELANCES_MAX"
 _DEFAULT_BASE = "https://api.mistral.ai"
-DEFAULT_MODEL = "mistral-large-latest"
 
 # Un one-shot porte un run ENTIER (les tours d'outils compris) : la deadline est
 # large — mais TOUJOURS plus courte que le bail one-shot du worker (1800 s), sinon
@@ -129,12 +129,10 @@ _CONSIGNE_APPEL_RENVOYE = (
     "Reprends là où tu en étais.")
 
 
-class LlmUnavailable(RuntimeError):
-    pass
-
-
-def model() -> str:
-    return os.environ.get("OTO_RUNNER_MODEL") or DEFAULT_MODEL
+def model() -> Optional[str]:
+    """Le modèle du worker, s'il en nomme un. ⚠️ Aucun modèle de repli ici : sans modèle
+    nommé, le travail est refusé (`worker._exiger_modele`)."""
+    return os.environ.get("OTO_RUNNER_MODEL", "").strip() or None
 
 
 _DEPOTS_PAR_HOTE = {"api.mistral.ai": "mistral"}
@@ -302,7 +300,7 @@ def run_once(*, instructions: str, inputs: str, tools,
     # `modele` = celui que l'agent DÉCLARE (oto-backend #939) ; à défaut celui du
     # worker. Il traverse `modele_resolu` comme l'autre : c'est l'alias servi qui
     # est relevé, et un alias déclaré par un agent en a autant besoin.
-    nom = modele or model()
+    nom = modele_nomme(modele, model())
     corps = {
         "model": nom,
         "inputs": inputs,
