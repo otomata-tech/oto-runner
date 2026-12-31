@@ -32,7 +32,7 @@ from .agent_runtime import AgentSpec
 from .backend import Backend, BackendError
 from .conclusion import RunEnCours
 from .fil import assainir_pour_transport as _assainir_pour_transport
-from .llm_types import LlmUnavailable
+from .llm_types import MODELE_NON_NOMME, LlmUnavailable
 from .mcp import McpSession
 
 logger = logging.getLogger("oto_runner")
@@ -78,6 +78,10 @@ def _attente_a_vide() -> float:
     return _POLL_S * random.uniform(0.8, 1.2)
 
 
+#: Ce que dit le journal quand le worker ne nomme aucun modèle.
+_MODELE_INCONNU = "inconnu"
+
+
 def _modele_courant(provider) -> str:
     """Le nom du modèle configuré pour ce provider, sans jamais faire échouer.
 
@@ -85,9 +89,9 @@ def _modele_courant(provider) -> str:
     un provider sans `model()` rend une chaîne parlante plutôt qu'une exception.
     """
     try:
-        return provider.model() or "inconnu"
+        return provider.model() or _MODELE_INCONNU
     except Exception:  # noqa: BLE001 — cf. docstring
-        return "inconnu"
+        return _MODELE_INCONNU
 
 
 def _spec_du_job(job: dict) -> AgentSpec:
@@ -427,6 +431,18 @@ class EffortNonServi(RuntimeError):
     run, comme une famille étrangère : rien n'est dépensé."""
 
 
+class SansModele(RuntimeError):
+    """Personne n'a nommé le modèle de ce travail : ni lui, ni ce worker."""
+
+
+def _exiger_modele(p: dict, provider) -> None:
+    """Refuse AVANT session ou run un travail sans modèle, quand ce worker n'en nomme pas
+    non plus : rien n'est dépensé, et aucun modèle n'est choisi à la place de l'agent."""
+    if not str(p.get("model") or "").strip() and hasattr(provider, "model") \
+            and not provider.model():
+        raise SansModele(MODELE_NON_NOMME)
+
+
 class ReprisePerdue(RuntimeError):
     """Un `continue` servi par un provider ONE-SHOT (Conversations, la ferme).
 
@@ -741,6 +757,7 @@ def _traiter(backend: Backend, job: dict, provider,
     # session MCP ou un run : un travail qu'on ne peut pas exécuter ne doit rien
     # coûter, et surtout ne rien laisser derrière lui.
     _exiger_ma_famille(p, provider)
+    _exiger_modele(p, provider)
     # Un effort que ce provider n'enverrait pas : refusé ici, même raison.
     _exiger_effort_servi(p, provider)
     # Une reprise qu'un moteur one-shot ferait sans son fil : refusée ici, même raison.
@@ -1102,7 +1119,8 @@ def main() -> None:
     # L'alias configuré ET ce qu'il résout : deux workers lancés de part et
     # d'autre d'une bascule le disent au journal, sans qu'on ait à le deviner.
     nom_modele, resolu = _modele_courant(provider), None
-    resolu = getattr(provider, "modele_resolu", lambda _n: None)(nom_modele)
+    if nom_modele != _MODELE_INCONNU:   # rien à résoudre : aucun appel au fournisseur
+        resolu = getattr(provider, "modele_resolu", lambda _n: None)(nom_modele)
     logger.info("worker armé — file de %s · provider %s · modèle %s%s · clé %s · "
                 "journaux par tentative dans %s/<flotte>/<job>.<tentative>.jsonl",
                 backend.base, provider.__name__.rsplit('_', 1)[-1], nom_modele,

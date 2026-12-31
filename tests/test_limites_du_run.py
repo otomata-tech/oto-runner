@@ -107,7 +107,8 @@ def conversation(monkeypatch):
 
 def test_conversations_rabote_l_echeance_a_celle_du_chemin_et_le_dit(conversation):
     evenements = []
-    C.run_once(instructions="i", inputs="x", tools=["t"], max_seconds=3600,
+    C.run_once(instructions="i", inputs="x", tools=["t"],
+               modele="mistral-large-2512", max_seconds=3600,
                on_event=lambda e, c: evenements.append((e, c)))
     assert conversation == [C._WALL_S]
     rabot = [c for e, c in evenements if e == "borne_rabotee"]
@@ -116,12 +117,14 @@ def test_conversations_rabote_l_echeance_a_celle_du_chemin_et_le_dit(conversatio
 
 
 def test_conversations_passe_l_echeance_de_l_agent_a_la_requete(conversation):
-    C.run_once(instructions="i", inputs="x", tools=["t"], max_seconds=120)
+    C.run_once(instructions="i", inputs="x", tools=["t"],
+               modele="mistral-large-2512", max_seconds=120)
     assert conversation == [120]
 
 
 def test_conversations_sans_echeance_garde_la_sienne(conversation):
-    C.run_once(instructions="i", inputs="x", tools=["t"])
+    C.run_once(instructions="i", inputs="x", tools=["t"],
+               modele="mistral-large-2512")
     assert conversation == [C._WALL_S]
 
 
@@ -133,12 +136,14 @@ def test_une_passe_coupee_par_l_echeance_de_l_agent_est_une_borne_pas_une_panne(
     def coupe(url, corps, entetes, wall_s=C._WALL_S):
         raise DeadlineExceeded("wall")
     monkeypatch.setattr(C, "_poster", coupe)
-    res = C.run_once(instructions="i", inputs="x", tools=["t"], max_seconds=120)
+    res = C.run_once(instructions="i", inputs="x", tools=["t"],
+                     modele="mistral-large-2512", max_seconds=120)
     assert res.stopped == "max_seconds"
     # Rien n'est revenu : l'usage reste NON DÉCLARÉ, jamais un zéro.
     assert conclusion.resultat_declare(res, "m")["usage_tokens"] is None
     with pytest.raises(DeadlineExceeded):     # sans échéance d'agent : la panne d'avant
-        C.run_once(instructions="i", inputs="x", tools=["t"])
+        C.run_once(instructions="i", inputs="x", tools=["t"],
+                   modele="mistral-large-2512")
 
 
 # ── ferme : le flux du CLI ───────────────────────────────────────────────────
@@ -282,7 +287,8 @@ def test_sans_echeance_d_agent_une_passe_tardive_garde_ses_900_s(conversation):
     """Sans limite déclarée, rien ne se partage : une passe partie tard a toujours son
     échéance de chemin entière — le comportement d'avant, à l'octet."""
     temps = iter([0, 500, 500, 500])
-    C.run_once(instructions="i", inputs="x", tools=["t"], horloge=lambda: next(temps))
+    C.run_once(instructions="i", inputs="x", tools=["t"],
+               modele="mistral-large-2512", horloge=lambda: next(temps))
     assert conversation == [C._WALL_S]
 
 

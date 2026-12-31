@@ -322,8 +322,14 @@ promesse se lit dans les relevés.
 ```
 payload.model         le modèle DEMANDÉ pour ce travail    → AgentSpec.model → le fournisseur
 payload.model_family  la famille (= le dépôt de clé)       → refusée si ce n'est pas la sienne
-absent                le modèle du worker, comme avant     (tout agent déclaré sans modèle)
+absent                le modèle du worker (OTO_RUNNER_MODEL), à défaut celui de sa voie
 ```
+
+⚠️ **Aucun alias n'est choisi par le code.** Les voies Conversations et abonnement n'ont pas
+de modèle à elles : un travail qui n'en nomme pas, sur un worker sans `OTO_RUNNER_MODEL`, est
+refusé avant session et run (le mode direct refuse la flotte entière au lancement). Les autres
+voies nomment une version. `tests/test_aucun_alias_par_defaut.py` refuse un alias (`…-latest`,
+nom sans version) comme défaut du code ou dans un exemple de déclaration.
 
 ⚠️ **Le worker ne valide pas le NOM.** Il ne connaît pas le catalogue — qui vit
 côté serveur — et deviner ferait refuser ici un modèle que le fournisseur sert

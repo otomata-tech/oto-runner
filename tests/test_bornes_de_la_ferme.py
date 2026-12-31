@@ -173,7 +173,8 @@ def test_une_echeance_declaree_depassee_est_une_borne_meme_rabotee(monkeypatch, 
     def coupe(url, corps, entetes, wall_s=C._WALL_S):
         raise DeadlineExceeded("wall")
     monkeypatch.setattr(C, "_poster", coupe)
-    res = C.run_once(instructions="i", inputs="x", tools=["t"], max_seconds=declaree)
+    res = C.run_once(instructions="i", inputs="x", tools=["t"],
+                     modele="mistral-large-2512", max_seconds=declaree)
     assert res.stopped == "max_seconds"
 
 

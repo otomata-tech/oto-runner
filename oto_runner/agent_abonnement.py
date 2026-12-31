@@ -37,6 +37,7 @@ import requests
 
 from .agent_runtime import AgentResult, AgentStep
 from .contenu_outil import substitut
+from .llm_types import LlmUnavailable, modele_nomme
 
 logger = logging.getLogger("oto_runner")
 
@@ -46,7 +47,6 @@ MOTEUR = "claude_code_abonnement"   # ce que le résultat dit de ce qui a tourn�
 SANDBOX = True          # … et remet à ce provider le contexte du sandbox (cf. worker._traiter)
 
 FAMILLE = "claude_subscription"
-DEFAULT_MODEL = "sub:sonnet"
 _PREFIXE_MODELE = "sub:"
 _PREFIXE_OUTIL = "mcp__oto__"     # le nom que le CLI donne aux outils du serveur `oto`
 _ENV_AGENT = "OTO_FERME_URL"
@@ -67,10 +67,6 @@ _FINS = {"success": "end_turn"}
 _BORNES = {"error_max_turns": "max_steps", "error_max_budget_usd": "max_budget"}
 #: Au moins un tour ; pas de plafond haut : la borne est celle de qui déclare l'agent.
 _TOURS_MIN = 1
-
-
-class LlmUnavailable(RuntimeError):
-    pass
 
 
 class FermePleine(RuntimeError):
@@ -266,8 +262,10 @@ def poster_le_run(url: str, corps: dict, entetes: dict, lecture: int,
                       "le travail repassera à sa prochaine tentative")
 
 
-def model() -> str:
-    return os.environ.get("OTO_RUNNER_MODEL") or DEFAULT_MODEL
+def model() -> Optional[str]:
+    """Le modèle du worker, s'il en nomme un. ⚠️ Aucun modèle de repli : `sub:<nom>` suit la
+    version du moment, il ne se choisit pas à la place de l'agent."""
+    return os.environ.get("OTO_RUNNER_MODEL", "").strip() or None
 
 
 def depot() -> str:
@@ -615,7 +613,7 @@ def run_once(*, instructions: str, inputs: str, tools, api_key: Optional[str] = 
     resolve_key()
     corps = {
         "prompt": inputs,
-        "model": _modele_du_cli(modele or model()),
+        "model": _modele_du_cli(modele_nomme(modele, model())),
         "system": instructions,
         "mcp": {"url": mcp.url, "token": mcp.token, "org": mcp.org, "project": mcp.project,
                 "run_id": mcp.run_id, "tools": sorted(tools or ())},
