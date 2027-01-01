@@ -17,7 +17,9 @@ Le travail ne lance AUCUNE boucle agentique. Il :
    tourne côté serveur, sous l'identité de qui a posé le déclencheur, et ses appels
    se rangent sous ce run ;
 5. lit le reçu : rien d'arrêté = `done`, un arrêt (borne, page max, reprise
-   possible) = `partial` ; un refus HTTP = `failed`, son code nommé ;
+   possible) = `partial` ; un refus HTTP = `failed`, son code nommé — sauf un refus
+   AVANT le départ (bac à sable plein ou injoignable, route lourde au plafond) : le
+   travail est alors REPORTÉ (`op=defer`), jamais conclu ;
 6. clôt le run (`run_finish`, une ligne de comptes) et conclut le travail
    (`complete`, `result = {recipe_receipt, outcome}`).
 
@@ -27,6 +29,7 @@ pas ici : ce worker n'est qu'un exécutant de file qui porte une identité.
 from __future__ import annotations
 
 import os
+import time
 from typing import Optional
 
 from . import conclusion
@@ -70,6 +73,42 @@ REFUS_AVANT_DEMARRAGE = frozenset({(429, "sandbox_busy"), (429, "rate_limited"),
                                    (503, "route_busy")})
 #: L'attente quand le refus ne dit pas combien (le serveur la borne à 5–600 s).
 ATTENTE_PAR_DEFAUT_S = 30
+#: Le bac à sable DISTANT injoignable (503 `sandbox_unavailable` : la box de recettes
+#: coupée, un certificat refusé, une autre version au-delà de la tolérance). La route ne
+#: le rend qu'AVANT le départ du processus (`functions/pont.py` : l'ouverture ; après le
+#: départ, une panne d'outil reste dans le reçu, une mort du processus est un 502) — rien
+#: n'a tourné, reporter est sûr. Le refus ne dit pas combien attendre : recul exponentiel
+#: sur les reports déjà faits (`payload._reports`), borné ; le serveur borne leur nombre
+#: (au-delà, `recipe_never_started`).
+INDISPONIBLE = (503, "sandbox_unavailable")
+ATTENTE_INDISPONIBLE_MAX_S = 300
+
+
+def attente_indisponible(reports) -> int:
+    """30 s, 60 s, 120 s… puis `ATTENTE_INDISPONIBLE_MAX_S` : le recul d'un report sur
+    un bac à sable distant injoignable, selon les reports déjà faits."""
+    try:
+        n = max(0, int(reports or 0))
+    except (TypeError, ValueError):
+        n = 0
+    return min(ATTENTE_INDISPONIBLE_MAX_S, ATTENTE_PAR_DEFAUT_S * 2 ** min(n, 10))
+
+
+#: La patience d'un RAPPORT refusé en 429 (limite de débit) une fois le travail fait :
+#: `run_finish`, `complete`, `defer` se rejouent jusqu'à ce cumul d'attente, le bail
+#: prolongé d'autant (`conclusion.avec_patience`). Une recette n'est jamais rejouée :
+#: un reçu perdu, c'est un travail qui reste réservé jusqu'à l'expiration de son bail
+#: puis qui meurt sur son unique tentative (22/12/2026, travail 137367).
+PATIENCE_RAPPORT_S = 300
+
+
+def attente_du_report(e, reports) -> int:
+    """L'attente d'un report : le `Retry-After` du serveur s'il le dit, sinon le recul
+    borné sur les reports déjà faits (`attente_indisponible` : 30 s → 300 s)."""
+    dit = getattr(e, "retry_after", None)
+    if dit is not None:
+        return int(dit)
+    return attente_indisponible(reports)
 
 
 class RecetteNonRejouee(RuntimeError):
@@ -178,15 +217,44 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
             f"le travail {job.get('id')} n'a pas de jeton délégué : personne à "
             "impersonner. Le worker n'a pas d'identité métier à prêter — "
             "reprogramme-le, il partira au nom de qui le demande.")
-    # 2. Le bail couvre la recette entière.
-    file.extend(job["id"], lease_seconds=BAIL_S)
-    # 3. Un run technique, lié au travail.
-    mcp = tenu.mcp = mcp_factory(project=p.get("project_id"), org=org, token=jeton)
-    d = mcp.outil("run_start", {"label": p.get("label") or f"recette {recette.get('slug')}"})
-    run_id = tenu.run_id = d.get("run_id")
-    if not run_id:
-        raise RuntimeError(f"run_start sans run_id : réponse dégradée {str(d)[:200]}")
-    file.bind_run(job["id"], run_id)
+    def reporter(e: BaseException, code: str) -> bool:
+        """Rend le travail à la file (`op=defer`) : rien n'a démarré. False = la file
+        ne sait pas reporter (mode direct), l'appelant échoue comme avant."""
+        verbe = getattr(file, "defer", None)
+        if verbe is None:
+            return False
+        attente = attente_du_report(e, p.get("_reports"))
+        raison = f"{code}: {e}"
+        cloture = conclusion.clore(tenu, "blocked", note=f"deferred: {raison}"[
+            :conclusion._NOTE_MAX], job_id=job.get("id"), patience_s=PATIENCE_RAPPORT_S,
+            file=file)
+        rep = conclusion.avec_patience(lambda: verbe(job["id"], attente, raison),
+                                       patience_s=PATIENCE_RAPPORT_S, file=file,
+                                       job_id=job.get("id"), note=note, quoi="defer",
+                                       tenu=tenu)
+        note("reporte", code=code, retry_after=attente, run_id=tenu.run_id,
+             run_finish=cloture, file=rep)
+        return True
+
+    # 2–3. Le bail couvre la recette entière ; un run technique, lié au travail.
+    #    Un 429 ICI (limite de débit sur la file ou le MCP) arrive AVANT la recette :
+    #    rien n'a tourné, le travail est REPORTÉ — il mourait sur son unique tentative,
+    #    réservé jusqu'à l'expiration du bail (22/12/2026, travail 137367 : `run_start`
+    #    en 429 lu comme une réponse vide).
+    try:
+        file.extend(job["id"], lease_seconds=BAIL_S)
+        tenu.fin_du_bail = time.monotonic() + BAIL_S
+        mcp = tenu.mcp = mcp_factory(project=p.get("project_id"), org=org, token=jeton)
+        d = mcp.outil("run_start",
+                      {"label": p.get("label") or f"recette {recette.get('slug')}"})
+        run_id = tenu.run_id = d.get("run_id")
+        if not run_id:
+            raise RuntimeError(f"run_start sans run_id : réponse dégradée {str(d)[:200]}")
+        file.bind_run(job["id"], run_id)
+    except Exception as e:  # noqa: BLE001 — seul le 429 se reporte
+        if conclusion.trop_de_requetes(e) and reporter(e, "rate_limited"):
+            return
+        raise
     note("run", run_id=run_id, repris=False, recette=recette.get("slug"),
          version=recette.get("version"))
     # 4. La recette, côté serveur, sous l'identité du demandeur.
@@ -198,17 +266,15 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
         reponse = backend.run_recipe(corps, token=jeton, org=org, run=run_id,
                                      wall_s=ECHEANCE_S)
     except BackendError as e:
-        # Refusé AVANT de démarrer (bac à sable plein, route lourde au plafond) : rien n'a
-        # tourné, le travail retourne à la file au lieu de mourir sur son unique tentative.
-        reporter = getattr(file, "defer", None)
-        if (e.status, e.code) in REFUS_AVANT_DEMARRAGE and reporter is not None:
-            attente = e.retry_after if e.retry_after is not None else ATTENTE_PAR_DEFAUT_S
-            raison = f"{e.code}: {e}"
-            cloture = conclusion.clore(tenu, "blocked", note=f"deferred: {raison}"[
-                :conclusion._NOTE_MAX], job_id=job.get("id"))
-            rep = reporter(job["id"], attente, raison)
-            note("reporte", code=e.code, retry_after=attente, run_id=run_id,
-                 run_finish=cloture, file=rep)
+        # Refusé AVANT de démarrer (bac à sable plein ou injoignable, route lourde au
+        # plafond, limite de débit sans code nommé) : rien n'a tourné, le travail
+        # retourne à la file au lieu de mourir sur son unique tentative — avec le
+        # `Retry-After` du serveur, sinon un recul qui grandit à chaque report.
+        # Un 429 qui NOMME un autre code (`daily_spend_limit`…) reste un échec nommé.
+        refus = (e.status, e.code)
+        avant = (refus in REFUS_AVANT_DEMARRAGE or refus == INDISPONIBLE
+                 or (e.status == 429 and not e.code))
+        if avant and reporter(e, e.code or "rate_limited"):
             return
         raise RecetteRefusee(f"{e.code or 'recipe_run_failed'}: {e}") from e
     recu = reponse.get("receipt") if isinstance(reponse, dict) else None
@@ -219,7 +285,8 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
     # 5–6. L'issue, la clôture, la conclusion.
     issue = issue_du_recu(recu)
     ligne = ligne_de_comptes(recu, issue)
-    cloture = conclusion.clore(tenu, issue, note=ligne, job_id=job.get("id"))
+    cloture = conclusion.clore(tenu, issue, note=ligne, job_id=job.get("id"),
+                               patience_s=PATIENCE_RAPPORT_S, file=file)
     resultat = {"recipe_receipt": recu, "outcome": issue}
     note("resultat", outcome=issue, run_id=run_id, run_finish=cloture, resultat=resultat)
     # Un reçu en échec conclut le travail en échec (alertes, historique) — avec l'erreur
@@ -227,4 +294,8 @@ def traiter(backend, job: dict, file, note, tenu, mcp_factory) -> None:
     erreur = None
     if issue == "failed":
         erreur = motif_d_echec(recu)
-    file.complete(job["id"], ok=issue != "failed", error=erreur, run_id=run_id, result=resultat)
+    # Le travail est FAIT : ses rapports refusés en 429 se rejouent (jamais la recette),
+    # le bail prolongé d'autant. Un refus qui reste se dit en erreur, sans rien rejouer.
+    conclusion.rendre(file, job["id"], ok=issue != "failed", error=erreur, run_id=run_id,
+                      result=resultat, note=note, patience_s=PATIENCE_RAPPORT_S,
+                      tenu=tenu)
