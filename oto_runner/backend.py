@@ -147,7 +147,19 @@ class Backend:
                 attente = None
             raise BackendError(f"{chemin} → {r.status_code} : {str(detail)[:300]}",
                                status=r.status_code, code=code, retry_after=attente)
-        return r.json() if r.content else {}
+        if not r.content:
+            return {}
+        # Un 200 qui n'est pas un objet JSON (page HTML d'un intermédiaire, `[]`) est une
+        # réponse PERDUE, comme une coupure : `status=None`, les appelants la traitent déjà.
+        try:
+            recu = r.json()
+        except ValueError:
+            recu = None
+        if not isinstance(recu, dict):
+            genre = (getattr(r, "headers", None) or {}).get("Content-Type") or "type non dit"
+            raise BackendError(f"{chemin} → {r.status_code} illisible, objet JSON attendu : "
+                               f"{genre}, {len(r.content)} octets", status=None)
+        return recu
 
     def _patch(self, chemin: str, corps: dict,
                org: Optional[int] = None) -> dict:
@@ -298,6 +310,26 @@ class Backend:
         if forfait_sonde:
             corps["forfait_sonde"] = True
         return self._post("/api/me/runner/jobs", corps).get("job")
+
+    def attendre(self, wait_seconds: int, depot: str = "", org_key_only: bool = False,
+                 org_ids: Optional[list] = None, cursor: Optional[str] = None) -> dict:
+        """Tient une requête ouverte jusqu'à ce qu'un travail devienne dû (`op=wait`) :
+        `{woken, next_cursor}`. Ne réserve rien : `claim` suit, comme avant.
+
+        ⚠️ Exige un backend qui sert `op=wait` : un autre répond 400, et l'appelant dort
+        comme avant (`worker._Attente`)."""
+        corps: dict[str, Any] = {"op": "wait", "wait_seconds": int(wait_seconds)}
+        if depot:
+            corps["provider"] = depot
+        if org_key_only:
+            corps["org_key_only"] = True
+        if org_ids:
+            corps["org_ids"] = [int(o) for o in org_ids]
+        if cursor:
+            corps["cursor"] = cursor
+        # Une attente qui ne revient pas se coupe tôt : le worker ne prend rien pendant.
+        return self._post("/api/me/runner/jobs", corps, wall_s=int(wait_seconds) + 20,
+                          timeout=(10, int(wait_seconds) + 15))
 
     def enqueue(self, kind: str, payload: dict,
                 run_id: Optional[str] = None,
