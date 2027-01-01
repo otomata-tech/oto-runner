@@ -2,6 +2,11 @@
 dort que si l'attente n'a pas été tenue — jamais une boucle serrée de réservations."""
 from __future__ import annotations
 
+import os
+import signal
+import threading
+import time
+
 import pytest
 import requests
 
@@ -115,9 +120,52 @@ def test_la_pause_repart_de_zero(horloge, monkeypatch, calme):
 def test_arrete_pendant_la_pause_il_n_attend_plus(horloge, monkeypatch):
     bk, attente = _Bk(horloge, *_reveils(1)), worker._Attente()
     attente(bk)
-    monkeypatch.setattr(worker, "_arret_demande", True)
+
+    def arreter_en_dormant(s):
+        horloge["dormi"].append(s)
+        worker._demander_arret(15, None)
+    monkeypatch.setattr(worker.time, "sleep", arreter_en_dormant)
     attente(bk)
     assert len(bk.appels) == 1 and len(horloge["dormi"]) == 1
+
+
+def test_un_arret_deja_demande_n_attend_ni_ne_dort(horloge, monkeypatch):
+    monkeypatch.setattr(worker, "_arret_demande", True)
+    bk = _Bk(horloge)
+    worker._Attente()(bk)
+    assert bk.appels == [] and horloge["dormi"] == []
+
+
+@pytest.mark.parametrize("ou", ["requête tenue", "sommeil du repli"])
+def test_un_signal_d_arret_coupe_ce_qui_attend(monkeypatch, ou):
+    """Un vrai SIGTERM, reçu pendant un vrai blocage : il ne se finit pas."""
+    monkeypatch.setattr(worker, "_arret_demande", False)
+    monkeypatch.setattr(worker, "_POLL_S", 30)
+    ancien = signal.signal(signal.SIGTERM, worker._demander_arret)
+    envoi = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM))
+
+    class _Bk:
+        def attendre(self, duree, **kw):
+            if ou == "sommeil du repli":
+                raise BackendError("panne", status=502)
+            time.sleep(30)
+
+    try:
+        debut = time.monotonic()
+        envoi.start()
+        worker._Attente()(_Bk())
+        assert time.monotonic() - debut < 5
+        assert worker._arret_demande and not worker._entre_deux_reservations
+    finally:
+        envoi.cancel()
+        signal.signal(signal.SIGTERM, ancien)
+
+
+def test_hors_attente_un_arret_ne_coupe_rien(monkeypatch):
+    monkeypatch.setattr(worker, "_arret_demande", False)
+    worker._demander_arret(15, None)          # rien n'est levé : le travail va à son terme
+    assert worker._arret_demande
+    monkeypatch.setattr(worker, "_arret_demande", False)
 
 
 @pytest.mark.parametrize("recettes", [False, True])
@@ -185,7 +233,7 @@ def test_un_200_illisible_est_une_panne_pas_un_arret(horloge, monkeypatch, corps
     assert len(horloge["dormi"]) == 1
 
 
-@pytest.mark.parametrize("statut", [400, 403])
+@pytest.mark.parametrize("statut", [400, 401, 403, 404, 405, 422])
 def test_un_backend_qui_ne_sert_pas_l_attente_n_est_redemande_que_plus_tard(horloge, statut):
     bk = _Bk(horloge, (0.0, BackendError("non", status=statut)),
              ("tout", {"woken": False, "next_cursor": "a"}))

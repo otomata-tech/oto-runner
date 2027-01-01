@@ -84,6 +84,13 @@ _PAUSE_S = (1, 3)         # après un réveil qui n'a rien donné ; double à ch
                           # `_attente_a_vide()`
 _SANS_ATTENTE_S = 600     # refusée par le backend : on dort comme avant, puis on redemande
 
+_entre_deux_reservations = False     # vrai tant qu'un arrêt peut COUPER ce qui se passe
+
+
+class _ArretEntreDeux(BaseException):
+    """L'arrêt demandé pendant qu'un worker attend : rien n'est réservé, la requête ou le
+    sommeil en cours se coupe. `BaseException` : aucun `except Exception` ne l'avale."""
+
 
 class _Attente:
     """Ce que fait un worker entre deux réservations vides : attendre auprès du backend
@@ -103,7 +110,10 @@ class _Attente:
     est redevenue calme. Rien n'est manqué pendant la pause, le curseur ne bouge pas.
 
     Aucune place de la box n'est tenue pendant l'attente : elle est rendue avant, et
-    redemandée après."""
+    redemandée après.
+
+    **Un arrêt demandé coupe tout de suite** la pause, le sommeil et la requête tenue (ses
+    rejeux sous la limite de débit du proxy compris) : rien n'y est réservé."""
 
     def __init__(self, depot: str = "", cles_seules: bool = False,
                  orgs: Optional[list] = None):
@@ -115,14 +125,24 @@ class _Attente:
 
     def __call__(self, backend) -> None:
         """Appelé après une réservation VIDE, et seulement là."""
+        global _entre_deux_reservations
+        try:
+            try:
+                _entre_deux_reservations = True
+                if not _arret_demande:
+                    self._patienter(backend)
+            finally:
+                _entre_deux_reservations = False
+        except _ArretEntreDeux:
+            pass
+
+    def _patienter(self, backend) -> None:
         if self.reveille:
             self.reveille = False
             # L'exposant est borné : au-delà, le plafond gagne toujours.
             pause = random.uniform(*_PAUSE_S) * 2 ** min(self.reveils_vides, 4)
             self.reveils_vides += 1
             time.sleep(min(pause, _attente_a_vide()))
-            if _arret_demande:
-                return
         if not self._attendu(backend):
             time.sleep(_attente_a_vide())
 
@@ -148,7 +168,7 @@ class _Attente:
                 self.curseur, debut = None, time.monotonic()
                 d = attendre(duree, cursor=None, **self.args)
         except BackendError as e:
-            if e.status in (400, 403, 404, 422):
+            if e.status in (400, 401, 403, 404, 405, 422):
                 self.curseur = None      # un curseur refusé ne se représente pas
                 self.dormir_jusqu_a = time.monotonic() + _SANS_ATTENTE_S
                 logger.info("le backend ne sert pas l'attente (%s) — sondage toutes les "
@@ -1048,17 +1068,21 @@ _arret_demande = False
 
 
 def _demander_arret(signum, _frame) -> None:
-    """Handler de SIGTERM/SIGINT — il ne fait RIEN d'autre que lever un drapeau.
+    """Handler de SIGTERM/SIGINT — il lève un drapeau, et coupe l'attente entre deux
+    réservations (`_Attente`), la seule chose qui ne tient rien.
 
     ⚠️ Surtout ne pas interrompre le travail en cours ici : un agent tué au
     milieu d'un traitement laisse sa ligne sous bail et fait repayer le job.
     C'est précisément ce qu'on corrige."""
-    global _arret_demande
+    global _arret_demande, _entre_deux_reservations
     if _arret_demande:      # un second signal ne change rien : systemd tuera.
         return
     _arret_demande = True
     logger.info("signal %s reçu — plus aucune réservation ; le travail en cours "
                 "va à son terme, puis l'agent sort", signum)
+    if _entre_deux_reservations:
+        _entre_deux_reservations = False
+        raise _ArretEntreDeux
 
 
 def _un_travail(backend: Backend, job: dict, provider, file=None) -> None:
