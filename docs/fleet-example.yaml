@@ -5,7 +5,8 @@
 # Lancer : python -m oto_runner.fleet flotte.yaml
 # `model` (facultatif) : le modèle sur lequel CETTE campagne tourne. Il descend
 # avec chaque travail et l'agent tourne dessus (oto-backend#939). Absent ⟹ le
-# modèle du worker (OTO_RUNNER_MODEL), comme avant.
+# modèle du worker (OTO_RUNNER_MODEL). Nomme une VERSION, jamais un alias (`…-latest`) : il
+# changerait de modèle sans que la campagne le demande.
 # ⚠️ Il doit être de la FAMILLE que servent les workers de la file (le dépôt
 # qu'ils nomment en réservant) : le serveur ne sert un travail qu'à un worker de
 # la bonne famille, et un worker qui en reçoit une autre le refuse au lieu de le

@@ -69,5 +69,21 @@ class Turn:
         return bool(self.tool_calls)
 
 
+def modele_nomme(modele: Optional[str], du_worker: Optional[str]) -> str:
+    """Le modèle d'un appel : celui du travail, à défaut celui du worker. Aucun des deux :
+    refus — un modèle choisi par le code tournerait sans que personne l'ait demandé."""
+    nom = (modele or "").strip() or (du_worker or "").strip()
+    if not nom:
+        raise LlmUnavailable(MODELE_NON_NOMME)
+    return nom
+
+
+#: Ce que dit le refus d'un travail dont personne n'a nommé le modèle.
+MODELE_NON_NOMME = (
+    "aucun modèle n'est nommé : ni par le travail (`model`, sur l'agent ou la flotte), ni "
+    "par ce worker (OTO_RUNNER_MODEL). Il n'est pas exécuté : nomme un modèle, dans sa "
+    "version exacte.")
+
+
 class LlmUnavailable(RuntimeError):
     """Le substrat LLM n'est pas configuré (lib absente / clé absente)."""

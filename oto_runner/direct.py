@@ -262,6 +262,12 @@ def main(argv=None) -> None:
         logger.info("flotte #%s chargée depuis la base : %s", args.flotte[1:], spec.name)
     else:
         spec = load_spec(args.flotte)
+    # ⚠️ Refusé ICI, pas travail par travail : sans volume, la boucle tourne jusqu'à la file
+    # vide, et des travaux tous refusés ne la videraient jamais.
+    try:
+        worker._exiger_modele({"model": spec.model}, provider)
+    except worker.SansModele as e:
+        raise SystemExit(f"flotte `{spec.name}` : {e}")
     plafond = args.lignes if args.lignes is not None else spec.volume
     # ⚠️ La concurrence suit la DÉCLARATION, comme le volume juste au-dessus.
     # Elle ne le faisait pas : `--concurrence` valait 1 par défaut et écrasait

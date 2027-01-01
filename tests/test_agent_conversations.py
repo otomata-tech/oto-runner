@@ -84,7 +84,7 @@ def _catalogue(monkeypatch):
 def _env(monkeypatch):
     monkeypatch.setenv("OTO_RUNNER_OPENAI_API_KEY", "k")
     monkeypatch.setenv("OTO_RUNNER_CONNECTOR_ID", "conn-1")
-    monkeypatch.delenv("OTO_RUNNER_MODEL", raising=False)   # DEFAULT_MODEL, l'alias
+    monkeypatch.setenv("OTO_RUNNER_MODEL", "mistral-large-latest")   # le worker nomme un alias
 
 
 
@@ -131,7 +131,7 @@ def test_sans_connector_id_erreur_franche(monkeypatch):
     monkeypatch.setenv("OTO_RUNNER_OPENAI_API_KEY", "k")
     monkeypatch.delenv("OTO_RUNNER_CONNECTOR_ID", raising=False)
     with pytest.raises(C.LlmUnavailable, match="OTO_RUNNER_CONNECTOR_ID"):
-        C.run_once(instructions="p", inputs="i", tools=())
+        C.run_once(instructions="p", inputs="i", tools=(), modele="mistral-large-2512")
 
 
 

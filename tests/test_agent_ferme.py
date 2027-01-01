@@ -204,6 +204,7 @@ def test_une_ferme_pleine_ne_coute_pas_une_tentative_a_l_abonnement(ferme):
     ferme["reponses"] += [Reponse(429), Reponse(200, [abo, FIN])]
     attentes = []
     res = agent_abonnement.run_once(instructions="i", inputs="go", tools=[], sandbox="u1",
+                                    modele="sub:sonnet",
                                     mcp=MCP, attendre=attentes.append)
     assert res.stopped == "end_turn" and attentes == [20]
 
