@@ -229,6 +229,8 @@ def test_un_200_illisible_est_une_panne_pas_un_arret(horloge, monkeypatch, corps
         with pytest.raises(BackendError, match="illisible") as e:
             appel()
         assert e.value.status is None      # rejouable, comme une réponse perdue
+        assert f"{len(corps)} octets" in str(e.value)      # décrite, jamais recopiée
+        assert corps.decode() not in str(e.value)
     worker._Attente()(bk)
     assert len(horloge["dormi"]) == 1
 

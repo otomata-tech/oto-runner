@@ -156,8 +156,9 @@ class Backend:
         except ValueError:
             recu = None
         if not isinstance(recu, dict):
+            genre = (getattr(r, "headers", None) or {}).get("Content-Type") or "type non dit"
             raise BackendError(f"{chemin} → {r.status_code} illisible, objet JSON attendu : "
-                               f"{r.text[:200]!r}", status=None)
+                               f"{genre}, {len(r.content)} octets", status=None)
         return recu
 
     def _patch(self, chemin: str, corps: dict,
